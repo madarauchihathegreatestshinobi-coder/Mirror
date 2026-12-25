@@ -1,0 +1,81 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Center Mirror</title>
+<style>
+body{margin:0;background:#111;color:#eee;font:14px system-ui,sans-serif}
+#stage{position:relative;height:66vh}
+canvas{width:100%;height:100%;object-fit:contain;touch-action:none}
+#info{padding:6px 10px;min-height:3em;white-space:pre-line}
+.bar{display:flex;flex-wrap:wrap;gap:6px;padding:0 10px 10px;align-items:center}
+button{background:#333;color:#eee;border:0;border-radius:8px;padding:10px 12px}
+button.on{background:#1a7f5a}
+</style></head><body>
+<div id="stage"><canvas id="c" width="720" height="960"></canvas></div>
+<div id="info">Press Start. Keep the phone upright on a stand, at chest height, 1.5 m or more away.</div>
+<div class="bar">
+<button id="start">Start camera</button><button id="mirror" class="on">Mirror view</button>
+<button id="cross" class="on">Cross + arrow</button><button id="grid">Grid</button>
+<button id="track" class="on">Body tracking</button><button id="beep">Beep if tilted</button>
+<label>Allowed tilt <input id="tol" type="range" min="1" max="10" value="3"> <span id="tv">3</span>°</label>
+</div>
+<video id="v" playsinline muted hidden></video>
+<script type="module">
+const $=id=>document.getElementById(id),c=$('c'),g=c.getContext('2d'),v=$('v');
+const on={mirror:true,cross:true,grid:false,track:true,beep:false};
+let cx=.5,cy=.4,pose=null,model=null,status='',phone=null,audio,last=0,lm=null,t0=-1;
+for(const k in on)$(k).onclick=()=>{on[k]=!on[k];$(k).classList.toggle('on',on[k]);
+ if(k==='mirror')$(k).textContent=on[k]?'Mirror view':'True view (as others see)';
+ if(k==='beep'&&on[k])audio||=new AudioContext()};
+$('tol').oninput=e=>$('tv').textContent=e.target.value;
+// drag on the picture to move the cross
+const move=e=>{const r=c.getBoundingClientRect(),s=Math.min(r.width/c.width,r.height/c.height);
+ cx=(e.clientX-r.left-(r.width-c.width*s)/2)/(c.width*s);cy=(e.clientY-r.top-(r.height-c.height*s)/2)/(c.height*s)};
+c.onpointerdown=c.onpointermove=e=>{if(e.buttons)move(e)};
+// phone roll, so a crooked phone is not mistaken for a crooked head
+addEventListener('devicemotion',e=>{const a=e.accelerationIncludingGravity;
+ if(a&&a.y!=null)phone=Math.atan2(a.x,Math.abs(a.y))*180/Math.PI});
+$('start').onclick=async()=>{
+ try{v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:1280}},audio:false});await v.play()}
+ catch(e){$('info').textContent='Camera blocked ('+e.name+'). Open this from an https link in Chrome and allow camera.';return}
+ $('start').hidden=true;requestAnimationFrame(loop);
+ status='Loading body tracking…';
+ try{const base='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+  const m=await import(base+'/vision_bundle.mjs');
+  const files=await m.FilesetResolver.forVisionTasks(base+'/wasm');
+  model=await m.PoseLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task'},runningMode:'VIDEO',numPoses:1});
+  status=''}
+ catch(e){status='Body tracking could not load (needs internet and normal hosting). Cross still works.'}
+};
+function line(a,b,col,w=3){g.strokeStyle=col;g.lineWidth=w;g.beginPath();g.moveTo(...a);g.lineTo(...b);g.stroke()}
+function loop(){
+ const W=v.videoWidth,H=v.videoHeight;
+ if(W){if(c.width!==W||c.height!==H){c.width=W;c.height=H}
+  g.save();if(on.mirror){g.translate(W,0);g.scale(-1,1)}g.drawImage(v,0,0);g.restore();
+  if(model&&on.track&&v.currentTime!==t0){t0=v.currentTime;lm=model.detectForVideo(v,performance.now()).landmarks[0]||null}
+  if(on.grid)for(let i=1;i<8;i++){line([W*i/8,0],[W*i/8,H],'#fff4',1);line([0,H*i/8],[W,H*i/8],'#fff4',1)}
+  if(on.cross){const x=cx*W,y=cy*H;line([x,0],[x,H],'#0ff');line([0,y],[W,y],'#0ff');
+   line([x,8],[x-18,36],'#0ff',5);line([x,8],[x+18,36],'#0ff',5)}
+  const out=[],tol=+$('tol').value;let bad=false;
+  if(lm&&on.track){
+   const p=i=>lm[i]&&(lm[i].visibility??1)>.6?[(on.mirror?1-lm[i].x:lm[i].x)*W,lm[i].y*H]:null;
+   for(const[name,l,r]of[['Head',2,5],['Shoulders',11,12],['Hips',23,24],['Knees',25,26]]){
+    const a=p(l),b=p(r);if(!a||!b)continue;
+    const deg=Math.atan2(a[1]-b[1],Math.abs(a[0]-b[0]))*180/Math.PI,off=Math.abs(deg)>tol;
+    bad||=off;line(a,b,off?'#f44':'#4f8',5);
+    out.push(name+': '+(off?Math.abs(deg).toFixed(0)+'° low on your '+(deg>0?'LEFT':'RIGHT'):'level'))}
+   const mid=(i,j)=>{const a=p(i),b=p(j);return a&&b?[(a[0]+b[0])/2,(a[1]+b[1])/2]:null};
+   const chain=[p(0),mid(11,12),mid(23,24),mid(25,26),mid(27,28)];
+   for(let i=1;i<chain.length;i++)if(chain[i-1]&&chain[i])line(chain[i-1],chain[i],'#ff0');
+   const[n,s]=chain;if(n&&s){const d=Math.atan2(n[0]-s[0],s[1]-n[1])*180/Math.PI,off=Math.abs(d)>tol;bad||=off;
+    const yourLeft=on.mirror?d<0:d>0;
+    out.push('Head over neck: '+(off?Math.abs(d).toFixed(0)+'° toward your '+(yourLeft?'LEFT':'RIGHT'):'centred'))}
+  }
+  if(phone!=null&&Math.abs(phone)>2)out.unshift('⚠ Phone is tilted '+Math.abs(phone).toFixed(0)+'°, straighten it first');
+  if(status)out.push(status);
+  if(on.track&&model&&!lm)out.push('No body found. Step back.');
+  const now=performance.now();
+  if(bad&&on.beep&&now-last>900){last=now;const o=audio.createOscillator();o.connect(audio.destination);o.start();o.stop(audio.currentTime+.12)}
+  $('info').textContent=out.join('\n')||'Drag the picture to place the cross.';
+ }
+ requestAnimationFrame(loop)}
+</script></body></html>
